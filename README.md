@@ -14,9 +14,11 @@ GPU instances bill by the hour, and an 8× H100 machine costs over $20 an hour. 
 
 - **Estimated credits left** (amber under $60, red under $20)
 - **Burn rate** in dollars per hour, right now
-- **Each running instance:** GPU type, region, price per hour, how long it's been running, cost so far. Red after 4 hours.
+- **Each running instance:** GPU type, region, price per hour, how long it's been running, cost so far. Red after 4 hours, and red 🌙 if it's still running after 10 PM ("forgot it?").
 - **Filesystems**, which keep billing even when no instance is running
 - Recently finished instances and what they cost
+- **Phone alerts when nobody's looking** (optional, free): a push notification, once each, when an instance has run 4 hours, when anything is still running after 10 PM, and when credits drop under $60 and under $20
+- **Installs like an app:** "Add to Home Screen" on a phone gives it its own icon, full screen, refreshing every minute
 
 ## How it works
 
@@ -50,12 +52,24 @@ Lambda Cloud API  →  Cloudflare Pages Function (every check)  →  D1 database
    - `LAMBDA_API_KEY` (**Secret**): a key from https://cloud.lambda.ai/api-keys
    - `STATUS_KEY` (**Secret**): a password of your choice; needed to set the balance
    - `PUBLIC_STATUS` = `true` (optional): anyone with the link can **view** the status without the password. Setting the balance still needs it.
+   - `NTFY_TOPIC` (**Secret**, optional): turns on phone alerts. See below.
+   - Optional tuning: `ALERT_HOURS` (default `4`), `NIGHT_HOUR` (default `22`, i.e. 10 PM), `TZ` (default `America/Los_Angeles`), `ALERT_LINK` (the page a notification opens), `LAMBDA_FS_PRICE`.
 4. **Redeploy**, open the site, enter the password and your credit balance.
 5. Optional, so it keeps counting when nobody has the page open: ping it every 5 minutes from any always-on machine:
    ```
    */5 * * * * curl -s "https://YOUR-SITE.pages.dev/api/lambda?tick=1" >/dev/null
    ```
    The tick needs no password and returns nothing but `{"ok":true}`. Checks are limited to one every 30 seconds.
+
+## Phone alerts (ntfy)
+
+[ntfy](https://ntfy.sh) is a free push-notification app (Android and iPhone), with no account needed.
+
+1. Install the ntfy app and **subscribe to a channel name that's hard to guess**, like `credits-7fq2k9xw`. Anyone who knows the name can read it, so treat it like a password.
+2. Add that name as the `NTFY_TOPIC` secret in Cloudflare and redeploy.
+3. On the status page (with the password), tap **Send a test alert**.
+
+Alerts are checked on every check, so set up the 5-minute ping above. That way they arrive even when nobody has the page open. Each alert is sent once (once per night for the overnight one), so it doesn't nag. Setting a new balance re-arms the low-credit alerts.
 
 ## Command-line version
 

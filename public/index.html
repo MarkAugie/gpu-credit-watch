@@ -6,6 +6,11 @@
 <title>GPU Credit Watch</title>
 <meta name="robots" content="noindex">
 <meta name="theme-color" content="#0A0E13">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Credit Watch">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <style>
   :root { --bg: #0A0E13; --panel: #111821; --panel2: #16202B; --line: #24313F; --ink: #E8EEF5; --dim: #9AABBE; --ok: #34D58A; --amber: #FFB224; --red: #FF5263; }
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -49,6 +54,7 @@
         <div><div class="label">Burning right now</div><div class="big" id="burn">–</div></div>
         <div><div class="label">Last checked</div><div class="big" id="when" style="font-size:1.5rem">–</div></div>
       </div>
+      <div id="alerts" class="row"></div>
       <div id="live"></div>
       <div id="recent"></div>
       <form id="balForm" hidden>
@@ -93,12 +99,21 @@
     $('when').textContent = d.last_check ? ago(d.last_check) : '–';
     const inst = d.live.filter(x => x.kind === 'inst'), fs = d.live.filter(x => x.kind === 'fs');
     let h = inst.length ? '' : '<div class="row ok">✓ <b>No instances running.</b> Nothing is using GPU credits right now.</div>';
+    const hr = new Date().getHours(), night = hr >= (d.night_hour || 22) || hr < 5, lim = (d.alert_hours || 4) * 3600e3;
     for (const x of inst) {
-      const up = Date.now() - x.first_seen, long = up > 4 * 3600e3;
-      h += `<div class="row ${long ? 'bad' : 'warn'}">${long ? '⚠' : '●'} <b>${esc(x.name)}</b> · ${esc(x.type)} · ${esc(x.region)}<br>${usd(x.rate)}/hour · running at least ${dur(up)} · about ${usd(x.cost)} so far${long ? '<br><b>Running over 4 hours. Terminate it if you\'re done.</b>' : ''}</div>`;
+      const up = Date.now() - x.first_seen, long = up > lim;
+      h += `<div class="row ${long || night ? 'bad' : 'warn'}">${night ? '🌙' : long ? '⚠' : '●'} <b>${esc(x.name)}</b> · ${esc(x.type)} · ${esc(x.region)}<br>${usd(x.rate)}/hour · running at least ${dur(up)} · about ${usd(x.cost)} so far`
+        + (night ? `<br><b>Still running tonight. Forgot it? Overnight that's about ${usd(x.rate * 10)}.</b>` : long ? `<br><b>Running over ${d.alert_hours || 4} hours. Terminate it if you're done.</b>` : '') + '</div>';
     }
     for (const x of fs) h += `<div class="row warn">🗄 <b>Filesystem ${esc(x.name)}</b> · ${esc(x.region)} · ${x.info.gib} GiB used · about ${usd(x.rate * 720)}/month. It bills even when nothing is running.</div>`;
     $('live').innerHTML = h;
+    $('alerts').className = 'row ' + (d.alerts_on ? 'ok' : 'warn');
+    $('alerts').innerHTML = d.alerts_on ? `📱 <b>Phone alerts on:</b> ${d.alert_hours || 4}+ hours running, still running after ${((d.night_hour || 22) + 11) % 12 + 1} PM, credits under $60 and $20.`
+      + (key ? ' <button type="button" id="test" style="margin-left:8px">Send a test alert</button>' : '')
+      : '📱 Phone alerts are off (see the README: NTFY_TOPIC).';
+    if ($('test')) $('test').onclick = async () => { $('test').disabled = true; let ok = false;
+      try { ok = (await (await fetch('/api/lambda?key=' + encodeURIComponent(key), { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"test":true}' })).json()).ok; } catch (e) {}
+      $('test').textContent = ok ? 'Sent ✓' : 'Didn’t send'; };
     const done = d.recent.filter(x => x.kind === 'inst').slice(0, 5);
     $('recent').innerHTML = done.length ? '<p class="label" style="margin-top:14px">Recently finished:</p>' + done.map(x => `<div class="label">${esc(x.name)} · ${esc(x.type)} · ${dur(x.last_seen - x.first_seen)} · about ${usd(x.cost)}</div>`).join('') : '';
   }

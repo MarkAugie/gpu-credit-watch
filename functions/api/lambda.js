@@ -2,12 +2,15 @@
 //   GET  /api/lambda?key=STATUS_KEY       -> check Lambda now (at most every 30 s), return the summary
 //        (no key needed when PUBLIC_STATUS=true: a read-only status page anyone with the link can view)
 //   GET  /api/lambda?tick=1               -> check only, returns {ok}. For an optional every-5-minutes ping (e.g. a cron on the Pi).
-//   POST /api/lambda?key=STATUS_KEY {balance}  -> set the credit balance as of now (copy it from Lambda's Settings > Billing > Credits)
+//   POST /api/lambda?key=STATUS_KEY {balance}  (or {test:true} to send a test phone alert)  -> set the credit balance as of now (copy it from Lambda's Settings > Billing > Credits)
 // READ ONLY toward Lambda: this file only ever sends GET requests (list instances, list filesystems). It never launches,
 // restarts or terminates anything. Lambda has no API for the credit balance itself, so spending is ESTIMATED:
 // an instance's hourly price is added for the time between two checks that both saw it running.
 // Settings: LAMBDA_API_KEY secret (from cloud.lambda.ai/api-keys), STATUS_KEY secret (password for setting the balance),
 // optional PUBLIC_STATUS=true (viewing needs no password), optional LAMBDA_FS_PRICE (dollars per GiB-month, default 0.20).
+// Phone alerts (optional): NTFY_TOPIC secret = a private ntfy.sh channel name. Alerts go out once each, from any check
+// (page open, or the 5-minute tick). ALERT_LINK (optional) = URL the notification opens: an instance running ALERT_HOURS (default 4), anything still running after NIGHT_HOUR
+// (default 22 = 10 PM, in TZ, default America/Los_Angeles), and credits under $60 and under $20.
 const dbOf = env => env.DB;   // D1 binding named DB
 
 const API = 'https://cloud.lambda.ai/api/v1';
@@ -73,6 +76,46 @@ async function check(env, DB) {
   return { checked: now };
 }
 
+// ---------- phone alerts (ntfy.sh) ----------
+async function notify(env, title, body, priority = 4, tags = 'warning') {
+  if (!env.NTFY_TOPIC) return false;
+  try {
+    const r = await fetch('https://ntfy.sh/' + encodeURIComponent(String(env.NTFY_TOPIC).trim()), {
+      method: 'POST', body,
+      headers: Object.assign({ Title: title, Priority: String(priority), Tags: tags }, env.ALERT_LINK ? { Click: env.ALERT_LINK } : {}),
+    });
+    return r.ok;
+  } catch (e) { return false; }
+}
+// Send each alert once: remember it in lambda_meta under its key.
+async function once(DB, key, send) {
+  if (await meta(DB, key)) return;
+  await setMeta(DB, key, Date.now());
+  if (!(await send())) await DB.prepare('DELETE FROM lambda_meta WHERE k = ?1').bind(key).run();   // try again next check
+}
+function localNow(env, shiftMs = 0) {
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: env.TZ || 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23' })
+    .formatToParts(new Date(Date.now() - shiftMs)).reduce((o, p) => (o[p.type] = p.value, o), {});
+  return { day: `${parts.year}-${parts.month}-${parts.day}`, hour: Number(parts.hour) };
+}
+async function alerts(env, DB) {
+  if (!env.NTFY_TOPIC) return;
+  const s = await summary(DB), money = v => '$' + v.toFixed(2);
+  const hrs = Number(env.ALERT_HOURS) || 4, night = Number(env.NIGHT_HOUR) || 22;
+  const L = localNow(env), evening = localNow(env, 6 * 3600e3).day;   // the night of 11 PM and 1 AM share one date
+  for (const x of s.live.filter(x => x.kind === 'inst')) {
+    const up = (Date.now() - x.first_seen) / 3600e3;
+    const id = x.name + '|' + x.first_seen;
+    if (up >= hrs) await once(DB, `alert:long:${id}`, () => notify(env, `${x.name} has run ${Math.floor(up)} hours`,
+      `${x.type}, ${money(x.rate)}/hour, about ${money(x.cost)} so far. Terminate it if you're done.`, 4, 'hourglass'));
+    if (L.hour >= night || L.hour < 5) await once(DB, `alert:night:${id}:${evening}`, () => notify(env, `Still running tonight: ${x.name}`,
+      `${x.type} at ${money(x.rate)}/hour. Forgot it? Overnight that's about ${money(x.rate * 10)}.`, 5, 'crescent_moon'));
+  }
+  if (s.remaining !== null) for (const lim of [60, 20])
+    if (s.remaining < lim) await once(DB, `alert:low:${lim}`, () => notify(env, `GPU credits under ${money(lim)}`,
+      `About ${money(Math.max(0, s.remaining))} left, burning ${money(s.burn_per_hour)}/hour. After the credits run out it bills the card on file.`, lim === 20 ? 5 : 4, 'money_with_wings'));
+}
+
 async function summary(DB) {
   const all = (await DB.prepare('SELECT * FROM lambda_track ORDER BY live DESC, last_seen DESC').all()).results;
   const total = all.reduce((s, r) => s + r.cost, 0);
@@ -103,9 +146,9 @@ export async function onRequestGet({ request, env }) {
   if (!tick && !authed) return json({ ok: false, error: 'key' }, 401);
   if (!env.LAMBDA_API_KEY) return json({ ok: false, error: 'nolambdakey' });
   let err = null;
-  try { await check(env, DB); } catch (e) { err = e.code || 'lambda'; }
+  try { const c = await check(env, DB); if (c && c.checked) await alerts(env, DB); } catch (e) { err = e.code || 'lambda'; }
   if (!authed) return json({ ok: !err, error: err || undefined });   // the tick ping learns nothing else
-  return json({ ok: true, error: err || undefined, ...(await summary(DB)) });
+  return json({ ok: true, error: err || undefined, alerts_on: !!env.NTFY_TOPIC, night_hour: Number(env.NIGHT_HOUR) || 22, alert_hours: Number(env.ALERT_HOURS) || 4, ...(await summary(DB)) });
 }
 
 export async function onRequestPost({ request, env }) {
@@ -114,11 +157,16 @@ export async function onRequestPost({ request, env }) {
   if (!sameKey((url.searchParams.get('key') || '').trim(), String(env.STATUS_KEY).trim())) return json({ ok: false, error: 'key' }, 401);
   await tables(DB);
   const body = await request.json().catch(() => ({}));
+  if (body.test) {
+    const sent = await notify(env, 'Test alert from GPU Credit Watch', 'If you can read this on your phone, alerts work.', 3, 'white_check_mark');
+    return json({ ok: sent, error: sent ? undefined : (env.NTFY_TOPIC ? 'ntfy' : 'nontfy') });
+  }
   const bal = Number(body.balance);
   if (!Number.isFinite(bal) || bal < 0 || bal > 1e6) return json({ ok: false, error: 'bad' });
   // Bring the running total up to date first, so the new balance starts from right now.
   if (env.LAMBDA_API_KEY) { try { await DB.prepare("DELETE FROM lambda_meta WHERE k = 'last_check'").run(); await check(env, DB); } catch (e) {} }
   const total = (await DB.prepare('SELECT COALESCE(SUM(cost), 0) AS c FROM lambda_track').first()).c;
+  await DB.prepare("DELETE FROM lambda_meta WHERE k LIKE 'alert:low:%'").run();   // new balance: low-credit alerts can fire again
   await setMeta(DB, 'balance', bal); await setMeta(DB, 'balance_cost', total); await setMeta(DB, 'balance_at', Date.now());
   return json({ ok: true, ...(await summary(DB)) });
 }
