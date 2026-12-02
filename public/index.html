@@ -7,6 +7,8 @@
 <meta name="robots" content="noindex">
 <meta name="theme-color" content="#0A0E13">
 <link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Credit Watch">
@@ -37,10 +39,11 @@
 <body>
 <div class="wrap">
   <h1>GPU Credit <span>Watch</span></h1>
-  <p class="label">What's running on the GPU cloud account, what it costs per hour, and roughly how much credit is left. Refreshes every minute. Read only.</p>
+  <p class="label">What's running on the GPU cloud account, what it costs per hour, and roughly how much credit is left. Refreshes every minute. Read only.
+    <a href="#" id="ownerLink" hidden>Owner sign-in</a><a href="#" id="signOut" hidden>Sign out</a></p>
 
   <div class="card" id="login" hidden>
-    <p>This status page is private.</p>
+    <p id="loginWhy">This status page is private.</p>
     <form id="loginForm"><input type="password" id="key" placeholder="Password" aria-label="Password"><button>Open</button></form>
     <p class="msg" id="loginMsg"></p>
   </div>
@@ -63,7 +66,7 @@
         <button>Set balance</button>
       </form>
     </div>
-    <p class="label" style="margin-top:12px">An estimate: the cloud API lists what's running and its price but not the credit balance, so this adds up hourly prices for what it sees running. The Billing page has the exact number. <a href="https://augielab.dev/credits/">See the demo</a>.</p>
+    <p class="label" style="margin-top:12px">An estimate: the cloud API lists what's running and its price but not the credit balance, so this adds up hourly prices for what it sees running. The cloud's Billing page is the official number, but it's updated weekly. Prices are before sales tax. <a href="https://augielab.dev/credits/">See the demo</a>.</p>
   </div>
 </div>
 <script>
@@ -78,8 +81,9 @@
   async function load(post) {
     let d;
     try {
-      const r = await fetch('/api/lambda' + (key ? '?key=' + encodeURIComponent(key) : ''), post
-        ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(post), cache: 'no-store' } : { cache: 'no-store' });
+      const auth = key ? { authorization: 'Bearer ' + key } : {};   // the password goes in a header, not the address
+      const r = await fetch('/api/lambda', post
+        ? { method: 'POST', headers: { 'content-type': 'application/json', ...auth }, body: JSON.stringify(post), cache: 'no-store' } : { headers: auth, cache: 'no-store' });
       d = await r.json();
     } catch (e) { d = { ok: false, error: 'net' }; }
     if (!d.ok && d.error === 'key') {
@@ -89,9 +93,14 @@
       return;
     }
     $('login').hidden = true; $('dash').hidden = false;
-    $('balForm').hidden = !key;   // only the owner (with the password) can set the balance
+    const owner = !!d.owner;
+    if (key && !owner) { key = ''; try { localStorage.removeItem('gcw-key'); } catch (e) {} $('loginWhy').textContent = "That password didn't match. Showing the public view."; $('login').hidden = false; }
+    $('balForm').hidden = !owner;   // only the owner (with the password) can set the balance
+    $('ownerLink').hidden = owner || !d.public; $('signOut').hidden = !owner;
     if (!d.ok) { $('note').hidden = false; $('note').textContent = d.error === 'nolambdakey' ? 'Not connected: add the LAMBDA_API_KEY secret (see the README).' : 'Couldn’t check just now; trying again in a minute.'; return; }
-    $('note').hidden = !d.error; if (d.error) $('note').textContent = d.error === 'key' ? 'The cloud refused the API key.' : 'The cloud API didn’t answer this time; showing the last numbers.';
+    $('note').hidden = !d.error && !d.tz_bad;
+    if (!d.error && d.tz_bad) $('note').textContent = 'The TZ setting isn’t a valid time zone; using America/Los_Angeles.';
+    if (d.error) $('note').textContent = d.error === 'key' ? 'The cloud refused the API key.' : 'The cloud API didn’t answer this time; showing the last numbers.';
     $('left').textContent = d.remaining === null ? (key ? 'Set it ↓' : 'not set') : usd(d.remaining);
     $('left').style.color = d.remaining === null ? '' : d.remaining < 20 ? 'var(--red)' : d.remaining < 60 ? 'var(--amber)' : '';
     $('spent').textContent = usd(d.remaining === null ? d.spent_total : d.spent_since_balance);
@@ -99,24 +108,26 @@
     $('when').textContent = d.last_check ? ago(d.last_check) : '–';
     const inst = d.live.filter(x => x.kind === 'inst'), fs = d.live.filter(x => x.kind === 'fs');
     let h = inst.length ? '' : '<div class="row ok">✓ <b>No instances running.</b> Nothing is using GPU credits right now.</div>';
-    const hr = new Date().getHours(), night = hr >= (d.night_hour || 22) || hr < 5, lim = (d.alert_hours || 4) * 3600e3;
+    const night = !!d.night_now, lim = (d.alert_hours ?? 4) * 3600e3;   // night comes from the server, in the TZ setting
     for (const x of inst) {
       const up = Date.now() - x.first_seen, long = up > lim;
       h += `<div class="row ${long || night ? 'bad' : 'warn'}">${night ? '🌙' : long ? '⚠' : '●'} <b>${esc(x.name)}</b> · ${esc(x.type)} · ${esc(x.region)}<br>${usd(x.rate)}/hour · running at least ${dur(up)} · about ${usd(x.cost)} so far`
-        + (night ? `<br><b>Still running tonight. Forgot it? Overnight that's about ${usd(x.rate * 10)}.</b>` : long ? `<br><b>Running over ${d.alert_hours || 4} hours. Terminate it if you're done.</b>` : '') + '</div>';
+        + (night ? `<br><b>Still running tonight. Forgot it? Overnight that's about ${usd(x.rate * 10)}.</b>` : long ? `<br><b>Running over ${d.alert_hours ?? 4} hours. Terminate it if you're done.</b>` : '') + '</div>';
     }
     for (const x of fs) h += `<div class="row warn">🗄 <b>Filesystem ${esc(x.name)}</b> · ${esc(x.region)} · ${x.info.gib} GiB used · about ${usd(x.rate * 720)}/month. It bills even when nothing is running.</div>`;
     $('live').innerHTML = h;
     $('alerts').className = 'row ' + (d.alerts_on ? 'ok' : 'warn');
-    $('alerts').innerHTML = d.alerts_on ? `📱 <b>Phone alerts on:</b> ${d.alert_hours || 4}+ hours running, still running after ${((d.night_hour || 22) + 11) % 12 + 1} PM, credits under $60 and $20.`
-      + (key ? ' <button type="button" id="test" style="margin-left:8px">Send a test alert</button>' : '')
+    $('alerts').innerHTML = d.alerts_on ? `📱 <b>Phone alerts on:</b> ${d.alert_hours ?? 4}+ hours running, still running after ${((d.night_hour ?? 22) + 11) % 12 + 1} PM, credits under $60 and $20.`
+      + (owner ? ' <button type="button" id="test" style="margin-left:8px">Send a test alert</button>' : '')
       : '📱 Phone alerts are off (see the README: NTFY_TOPIC).';
     if ($('test')) $('test').onclick = async () => { $('test').disabled = true; let ok = false;
-      try { ok = (await (await fetch('/api/lambda?key=' + encodeURIComponent(key), { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"test":true}' })).json()).ok; } catch (e) {}
+      try { ok = (await (await fetch('/api/lambda', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key }, body: '{"test":true}' })).json()).ok; } catch (e) {}
       $('test').textContent = ok ? 'Sent ✓' : 'Didn’t send'; };
     const done = d.recent.filter(x => x.kind === 'inst').slice(0, 5);
     $('recent').innerHTML = done.length ? '<p class="label" style="margin-top:14px">Recently finished:</p>' + done.map(x => `<div class="label">${esc(x.name)} · ${esc(x.type)} · ${dur(x.last_seen - x.first_seen)} · about ${usd(x.cost)}</div>`).join('') : '';
   }
+  $('ownerLink').onclick = e => { e.preventDefault(); $('loginWhy').textContent = 'Owner sign-in (to set the balance or send a test alert).'; $('login').hidden = false; $('key').focus(); };
+  $('signOut').onclick = e => { e.preventDefault(); key = ''; try { localStorage.removeItem('gcw-key'); } catch (er) {} load(); };
   $('loginForm').onsubmit = e => { e.preventDefault(); key = $('key').value.trim(); try { localStorage.setItem('gcw-key', key); } catch (er) {} load(); };
   $('balForm').onsubmit = e => { e.preventDefault(); const v = parseFloat($('bal').value); if (v >= 0) { $('bal').value = ''; load({ balance: v }); } };
   load(); setInterval(() => { if (!document.hidden) load(); }, 60000);
