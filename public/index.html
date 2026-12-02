@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GPU Credit Watch</title>
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#0A0E13">
+<style>
+  :root { --bg: #0A0E13; --panel: #111821; --panel2: #16202B; --line: #24313F; --ink: #E8EEF5; --dim: #9AABBE; --ok: #34D58A; --amber: #FFB224; --red: #FF5263; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { background: var(--bg); font-size: 18px; }
+  body { color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", sans-serif; line-height: 1.5; padding: 16px; }
+  [hidden] { display: none !important; }
+  .wrap { max-width: 900px; margin: 0 auto; }
+  h1 { font-size: 1.9rem; } h1 span { color: var(--ok); }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 18px; margin-top: 16px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; }
+  .label { font-size: .9rem; color: var(--dim); }
+  .big { font: 600 2.3rem/1.1 ui-monospace, "SF Mono", Menlo, Consolas, monospace; margin-top: 4px; }
+  .row { padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line); margin-top: 10px; font-size: 1.05rem; }
+  .row.ok { border-color: #1F6B47; background: rgba(52,213,138,.07); }
+  .row.warn { border-color: #6B4A12; background: rgba(255,178,36,.08); }
+  .row.bad { border-color: #7A2A33; background: rgba(255,82,99,.11); }
+  form { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 14px; }
+  input { min-height: 48px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--line); background: #0D1218; color: #fff; font-size: 1.05rem; }
+  button { min-height: 48px; padding: 8px 18px; border-radius: 10px; border: 0; background: var(--ink); color: #12161B; font-weight: 700; font-size: 1rem; cursor: pointer; }
+  .msg { color: var(--amber); margin-top: 10px; }
+  a { color: #5AB8FF; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>GPU Credit <span>Watch</span></h1>
+  <p class="label">What's running on the GPU cloud account, what it costs per hour, and roughly how much credit is left. Refreshes every minute. Read only.</p>
+
+  <div class="card" id="login" hidden>
+    <p>This status page is private.</p>
+    <form id="loginForm"><input type="password" id="key" placeholder="Password" aria-label="Password"><button>Open</button></form>
+    <p class="msg" id="loginMsg"></p>
+  </div>
+
+  <div id="dash" hidden>
+    <div class="card">
+      <p class="msg" id="note" hidden></p>
+      <div class="grid">
+        <div><div class="label">Estimated credits left</div><div class="big" id="left">–</div></div>
+        <div><div class="label">Spent since the balance was set</div><div class="big" id="spent">–</div></div>
+        <div><div class="label">Burning right now</div><div class="big" id="burn">–</div></div>
+        <div><div class="label">Last checked</div><div class="big" id="when" style="font-size:1.5rem">–</div></div>
+      </div>
+      <div id="live"></div>
+      <div id="recent"></div>
+      <form id="balForm" hidden>
+        <label for="bal" class="label">Credit balance from the cloud's Billing page: $</label>
+        <input id="bal" type="number" min="0" step="0.01" inputmode="decimal" placeholder="200.00" style="width:150px">
+        <button>Set balance</button>
+      </form>
+    </div>
+    <p class="label" style="margin-top:12px">An estimate: the cloud API lists what's running and its price but not the credit balance, so this adds up hourly prices for what it sees running. The Billing page has the exact number. <a href="https://augielab.dev/credits/">See the demo</a>.</p>
+  </div>
+</div>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const usd = v => '$' + v.toFixed(2);
+  const ago = ms => { const m = Math.round((Date.now() - ms) / 60000); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min ago'; };
+  const dur = ms => { const m = Math.max(0, Math.round(ms / 60000)); return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min'; };
+  let key = ''; try { key = localStorage.getItem('gcw-key') || ''; } catch (e) {}
+
+  async function load(post) {
+    let d;
+    try {
+      const r = await fetch('/api/lambda' + (key ? '?key=' + encodeURIComponent(key) : ''), post
+        ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(post), cache: 'no-store' } : { cache: 'no-store' });
+      d = await r.json();
+    } catch (e) { d = { ok: false, error: 'net' }; }
+    if (!d.ok && d.error === 'key') {
+      $('dash').hidden = true; $('login').hidden = false;
+      if (key) $('loginMsg').textContent = "That password didn't match.";
+      key = ''; try { localStorage.removeItem('gcw-key'); } catch (e) {}
+      return;
+    }
+    $('login').hidden = true; $('dash').hidden = false;
+    $('balForm').hidden = !key;   // only the owner (with the password) can set the balance
+    if (!d.ok) { $('note').hidden = false; $('note').textContent = d.error === 'nolambdakey' ? 'Not connected: add the LAMBDA_API_KEY secret (see the README).' : 'Couldn’t check just now; trying again in a minute.'; return; }
+    $('note').hidden = !d.error; if (d.error) $('note').textContent = d.error === 'key' ? 'The cloud refused the API key.' : 'The cloud API didn’t answer this time; showing the last numbers.';
+    $('left').textContent = d.remaining === null ? (key ? 'Set it ↓' : 'not set') : usd(d.remaining);
+    $('left').style.color = d.remaining === null ? '' : d.remaining < 20 ? 'var(--red)' : d.remaining < 60 ? 'var(--amber)' : '';
+    $('spent').textContent = usd(d.remaining === null ? d.spent_total : d.spent_since_balance);
+    $('burn').textContent = d.burn_per_hour > 0 ? usd(d.burn_per_hour) + '/h' : '$0/h';
+    $('when').textContent = d.last_check ? ago(d.last_check) : '–';
+    const inst = d.live.filter(x => x.kind === 'inst'), fs = d.live.filter(x => x.kind === 'fs');
+    let h = inst.length ? '' : '<div class="row ok">✓ <b>No instances running.</b> Nothing is using GPU credits right now.</div>';
+    for (const x of inst) {
+      const up = Date.now() - x.first_seen, long = up > 4 * 3600e3;
+      h += `<div class="row ${long ? 'bad' : 'warn'}">${long ? '⚠' : '●'} <b>${esc(x.name)}</b> · ${esc(x.type)} · ${esc(x.region)}<br>${usd(x.rate)}/hour · running at least ${dur(up)} · about ${usd(x.cost)} so far${long ? '<br><b>Running over 4 hours. Terminate it if you\'re done.</b>' : ''}</div>`;
+    }
+    for (const x of fs) h += `<div class="row warn">🗄 <b>Filesystem ${esc(x.name)}</b> · ${esc(x.region)} · ${x.info.gib} GiB used · about ${usd(x.rate * 720)}/month. It bills even when nothing is running.</div>`;
+    $('live').innerHTML = h;
+    const done = d.recent.filter(x => x.kind === 'inst').slice(0, 5);
+    $('recent').innerHTML = done.length ? '<p class="label" style="margin-top:14px">Recently finished:</p>' + done.map(x => `<div class="label">${esc(x.name)} · ${esc(x.type)} · ${dur(x.last_seen - x.first_seen)} · about ${usd(x.cost)}</div>`).join('') : '';
+  }
+  $('loginForm').onsubmit = e => { e.preventDefault(); key = $('key').value.trim(); try { localStorage.setItem('gcw-key', key); } catch (er) {} load(); };
+  $('balForm').onsubmit = e => { e.preventDefault(); const v = parseFloat($('bal').value); if (v >= 0) { $('bal').value = ''; load({ balance: v }); } };
+  load(); setInterval(() => { if (!document.hidden) load(); }, 60000);
+})();
+</script>
+</body>
+</html>
