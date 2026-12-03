@@ -34,6 +34,7 @@
   button { min-height: 48px; padding: 8px 18px; border-radius: 10px; border: 0; background: var(--ink); color: #12161B; font-weight: 700; font-size: 1rem; cursor: pointer; }
   .msg { color: var(--amber); margin-top: 10px; }
   a { color: #5AB8FF; }
+  #ownerLink, #signOut { display: inline-block; padding: 12px 8px; min-height: 44px; }
 </style>
 </head>
 <body>
@@ -87,12 +88,12 @@
       d = await r.json();
     } catch (e) { d = { ok: false, error: 'net' }; }
     if (!d.ok && d.error === 'key') {
-      $('dash').hidden = true; $('login').hidden = false;
+      $('dash').hidden = true; $('login').hidden = false; $('signOut').hidden = true; $('ownerLink').hidden = true;
       if (key) $('loginMsg').textContent = "That password didn't match.";
       key = ''; try { localStorage.removeItem('gcw-key'); } catch (e) {}
       return;
     }
-    $('login').hidden = true; $('dash').hidden = false;
+    $('login').hidden = true; $('dash').hidden = false; $('loginMsg').textContent = ''; $('key').value = '';
     const owner = !!d.owner;
     if (key && !owner) { key = ''; try { localStorage.removeItem('gcw-key'); } catch (e) {} $('loginWhy').textContent = "That password didn't match. Showing the public view."; $('login').hidden = false; }
     $('balForm').hidden = !owner;   // only the owner (with the password) can set the balance
@@ -111,8 +112,11 @@
     const night = !!d.night_now, lim = (d.alert_hours ?? 4) * 3600e3;   // night comes from the server, in the TZ setting
     for (const x of inst) {
       const up = Date.now() - x.first_seen, long = up > lim;
-      h += `<div class="row ${long || night ? 'bad' : 'warn'}">${night ? '🌙' : long ? '⚠' : '●'} <b>${esc(x.name)}</b> · ${esc(x.type)} · ${esc(x.region)}<br>${usd(x.rate)}/hour · running at least ${dur(up)} · about ${usd(x.cost)} so far`
-        + (night ? `<br><b>Still running tonight. Forgot it? Overnight that's about ${usd(x.rate * 10)}.</b>` : long ? `<br><b>Running over ${d.alert_hours ?? 4} hours. Terminate it if you're done.</b>` : '') + '</div>';
+      const floor = d.balance_at || d.tracking_since || 0, partial = x.first_seen < floor;
+      const overnight = d.remaining !== null && d.remaining <= 0 ? 'Credits are used up; this is billing the card on file.'
+        : d.remaining !== null && d.remaining < x.rate * 10 ? `At this rate the credits run out in about ${dur(d.remaining / d.burn_per_hour * 3600e3)}.` : `Overnight that's about ${usd(x.rate * 10)}.`;
+      h += `<div class="row ${long || night ? 'bad' : 'warn'}">${night ? '🌙' : long ? '⚠' : '●'} <b>${esc(x.name)}</b> · ${esc(x.type)} · ${esc(x.region)}<br>${usd(x.rate)}/hour · running ${dur(up)} · about ${usd(x.cost)} ${partial ? (d.balance_at ? 'since the balance was set' : 'since tracking began') : 'so far'}`
+        + (night ? `<br><b>Still running tonight. Forgot it? ${overnight}</b>` : long ? `<br><b>Running over ${d.alert_hours ?? 4} hours. Terminate it if you're done.</b>` : '') + '</div>';
     }
     for (const x of fs) h += `<div class="row warn">🗄 <b>Filesystem ${esc(x.name)}</b> · ${esc(x.region)} · ${x.info.gib} GiB used · about ${usd(x.rate * 720)}/month. It bills even when nothing is running.</div>`;
     $('live').innerHTML = h;
@@ -127,7 +131,7 @@
     $('recent').innerHTML = done.length ? '<p class="label" style="margin-top:14px">Recently finished:</p>' + done.map(x => `<div class="label">${esc(x.name)} · ${esc(x.type)} · ${dur(x.last_seen - x.first_seen)} · about ${usd(x.cost)}</div>`).join('') : '';
   }
   $('ownerLink').onclick = e => { e.preventDefault(); $('loginWhy').textContent = 'Owner sign-in (to set the balance or send a test alert).'; $('login').hidden = false; $('key').focus(); };
-  $('signOut').onclick = e => { e.preventDefault(); key = ''; try { localStorage.removeItem('gcw-key'); } catch (er) {} load(); };
+  $('signOut').onclick = e => { e.preventDefault(); key = ''; try { localStorage.removeItem('gcw-key'); } catch (er) {} $('loginMsg').textContent = ''; $('loginWhy').textContent = 'This status page is private.'; load(); };
   $('loginForm').onsubmit = e => { e.preventDefault(); key = $('key').value.trim(); try { localStorage.setItem('gcw-key', key); } catch (er) {} load(); };
   $('balForm').onsubmit = e => { e.preventDefault(); const v = parseFloat($('bal').value); if (v >= 0) { $('bal').value = ''; load({ balance: v }); } };
   load(); setInterval(() => { if (!document.hidden) load(); }, 60000);

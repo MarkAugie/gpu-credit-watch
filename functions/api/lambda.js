@@ -152,16 +152,20 @@ async function alerts(env, DB) {
       `${x.type}, ${money(x.rate)}/hour, about ${money(x.cost)} so far. Terminate it if you're done.`, 4, 'hourglass'));
     // Overnight: only for something that has been up at least an hour (not one just launched after midnight).
     if (isNight(env, L.hour) && up >= 1) {
-      const overnight = x.rate * 10, cap = s.remaining !== null && s.remaining < overnight;
-      await once(DB, `alert:night:${id}:${evening}`, () => notify(env, `Still running tonight: ${x.name}`,
-        `${x.type} at ${money(x.rate)}/hour. Forgot it? ${cap ? `At this rate the credits run out in about ${Math.max(0, s.remaining / s.burn_per_hour).toFixed(1)} hours.` : `Overnight that's about ${money(overnight)}.`}`, 5, 'crescent_moon'));
+      const overnight = x.rate * 10, gone = s.remaining !== null && s.remaining <= 0, cap = s.remaining !== null && s.remaining < overnight;
+      const tail = gone ? 'Credits are used up; this is billing the card on file.'
+        : cap ? `At this rate the credits run out in about ${(s.remaining / s.burn_per_hour).toFixed(1)} hours.` : `Overnight that's about ${money(overnight)}.`;
+      await once(DB, `alert:night:${id}:${evening}`, () => notify(env, `Still running tonight: ${x.name}`, `${x.type} at ${money(x.rate)}/hour. Forgot it? ${tail}`, 5, 'crescent_moon'));
     }
   }
   if (s.remaining !== null) for (const lim of [60, 20])
     if (s.remaining < lim) await once(DB, `alert:low:${lim}`, () => notify(env, `GPU credits under ${money(lim)}`,
       `About ${money(Math.max(0, s.remaining))} left, burning ${money(s.burn_per_hour)}/hour. After the credits run out it bills the card on file.`, lim === 20 ? 5 : 4, 'money_with_wings'));
-  // Tidy: forget per-instance alert records older than two weeks.
-  await DB.prepare("DELETE FROM lambda_meta WHERE (k LIKE 'alert:long:%' OR k LIKE 'alert:night:%') AND CAST(v AS INTEGER) < ?1").bind(Date.now() - 14 * 864e5).run();
+  // Tidy: forget alert records older than two weeks, but only for machines that are no longer running
+  // (so a machine up for weeks doesn't get its "has run N hours" alert a second time).
+  const liveIds = new Set(s.live.filter(x => x.kind === 'inst').map(x => x.name + '|' + x.first_seen));
+  const old = (await DB.prepare("SELECT k FROM lambda_meta WHERE (k LIKE 'alert:long:%' OR k LIKE 'alert:night:%') AND CAST(v AS INTEGER) < ?1").bind(Date.now() - 14 * 864e5).all()).results;
+  for (const { k } of old) { const id = k.replace(/^alert:(long|night):/, '').replace(/:\d{4}-\d{2}-\d{2}$/, ''); if (!liveIds.has(id)) await DB.prepare('DELETE FROM lambda_meta WHERE k = ?1').bind(k).run(); }
 }
 
 async function summary(DB, env) {
@@ -217,7 +221,10 @@ export async function onRequestPost({ request, env }) {
   const bal = typeof raw === 'number' ? raw : (typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN);
   if (!Number.isFinite(bal) || bal < 0 || bal > 1e6) return json({ ok: false, error: 'bad' }, 400);
   // Bring the running total up to date first, so the new balance starts from right now.
-  if (env.LAMBDA_API_KEY) { try { await setMeta(DB, 'last_check', 0); await check(env, DB); } catch (e) {} }
+  if (env.LAMBDA_API_KEY) {
+    try { await setMeta(DB, 'last_check', 0); const c = await check(env, DB); if (c && c.skipped) await sleep(4000); }   // another check was mid-flight: let it finish
+    catch (e) {}
+  }
   const total = (await DB.prepare('SELECT COALESCE(SUM(cost), 0) AS c FROM lambda_track').first()).c;
   await DB.prepare("DELETE FROM lambda_meta WHERE k LIKE 'alert:low:%'").run();   // new balance: low-credit alerts can fire again
   await setMeta(DB, 'balance', bal); await setMeta(DB, 'balance_cost', total); await setMeta(DB, 'balance_at', Date.now());

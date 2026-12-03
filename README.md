@@ -34,7 +34,7 @@ Lambda Cloud API  →  Cloudflare Pages Function (every check)  →  D1 database
 
 **Why an estimate?** The API lists instances and prices but has no endpoint for the credit balance itself. Lambda's Billing page is the official number, but it's updated weekly, after each billing cycle. So re-enter the balance right after a cycle, and treat the page as the early warning in between.
 
-**Read only toward Lambda:** the code only ever sends `GET` requests to Lambda (alerts are a separate `POST` to ntfy). It cannot launch, restart or terminate anything. The API key itself is *not* read-only (Lambda doesn't offer read-only keys), so it's stored as a Cloudflare secret and never reaches the browser. The owner's password travels in an `Authorization` header, not the web address.
+**Read only toward Lambda:** the code only ever sends `GET` requests to Lambda (alerts are a separate `POST` to ntfy). It cannot launch, restart or terminate anything. Treat the API key as able to do anything on the account, so it's stored as a Cloudflare secret and never reaches the browser. The owner's password travels in an `Authorization` header, not the web address.
 
 ## Files
 
@@ -69,7 +69,7 @@ Lambda Cloud API  →  Cloudflare Pages Function (every check)  →  D1 database
 2. Add that name as the `NTFY_TOPIC` secret in Cloudflare and redeploy.
 3. On the status page (with the password), tap **Send a test alert**.
 
-Alerts are checked on every check, so set up the 5-minute ping above. That way they arrive even when nobody has the page open. Each alert is sent once (once per night for the overnight one), so it doesn't nag. Setting a new balance re-arms the low-credit alerts.
+Alerts are checked on every check, so set up the 5-minute ping above. That way they arrive even when nobody has the page open. Each alert is sent once (once per night for the overnight one), so it doesn't nag, even for a machine that runs for weeks. Setting a new balance re-arms the low-credit alerts.
 
 ## Command-line version
 
